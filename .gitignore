@@ -9,3 +9,9 @@ __pycache__/
 .ipynb_checkpoints/
 simulation/results/scenarios_v1/
 simulation/results/verification/
+.renv-bin/
+renv/
+renv.lock
+.Rprofile
+!ReAnalysis_14050924/analysis_results_2_factor.zip
+!ReAnalysis_14050924/analysis_results_3_factor.zip

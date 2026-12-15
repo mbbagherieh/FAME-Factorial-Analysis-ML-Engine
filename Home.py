@@ -62,7 +62,7 @@ with col1:
     time-point comparisons (single factor)
     """)
     
-    if st.button("🚀 Launch One-Factor Analysis", use_container_width=True, type="primary", key="btn_1f"):
+    if st.button("🚀 Launch One-Factor Analysis", width='stretch', type="primary", key="btn_1f"):
         st.switch_page("pages/1_One_Factor_Analysis.py")
 
 with col2:
@@ -82,7 +82,7 @@ with col2:
     Salinity × Hormone, Temperature × Nutrient
     """)
     
-    if st.button("🚀 Launch Two-Factor Analysis", use_container_width=True, type="primary", key="btn_2f"):
+    if st.button("🚀 Launch Two-Factor Analysis", width='stretch', type="primary", key="btn_2f"):
         st.switch_page("pages/2_Two_Factor_Analysis.py")
 
 st.markdown("---")
@@ -107,7 +107,7 @@ with col3:
     Time-course experiments with multiple treatments
     """)
     
-    if st.button("🚀 Launch Three-Factor Analysis", use_container_width=True, type="primary", key="btn_3f"):
+    if st.button("🚀 Launch Three-Factor Analysis", width='stretch', type="primary", key="btn_3f"):
         st.switch_page("pages/3_Three_Factor_Analysis.py")
 
 with col4:
@@ -127,7 +127,7 @@ with col4:
     Multi-stress physiology studies
     """)
     
-    if st.button("🚀 Launch Four-Factor Analysis", use_container_width=True, type="primary",  key="btn_4f"):
+    if st.button("🚀 Launch Four-Factor Analysis", width='stretch', type="primary",  key="btn_4f"):
         st.switch_page("pages/4_Four_Factor_Analysis.py")
 
 st.markdown("---")
@@ -152,7 +152,7 @@ with col5:
     Large factorial designs
     """)
     
-    if st.button("🚀 Launch Five-Factor Analysis", use_container_width=True,  type="primary", key="btn_5f"):
+    if st.button("🚀 Launch Five-Factor Analysis", width='stretch',  type="primary", key="btn_5f"):
         st.switch_page("pages/5_Five_Factor_Analysis.py")
 
 # ============================================================

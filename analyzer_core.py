@@ -801,11 +801,33 @@ def generate_text_report(df, FACTOR_COLS, RESPONSE_COLS, n_factors, n_responses,
     # ---- GroupKFold comparison (Item 1d) ----
     if 'RF_R2_group' in df_mc.columns and df_mc['RF_R2_group'].notna().any():
         report.append("\n\n" + "-" * 80)
-        report.append("Table: Cross-validated R² — GroupKFold by treatment combination")
+        report.append("Table: Cross-validated R² (mean ± std) — GroupKFold by treatment combination")
         report.append("(Prevents leakage when replicate samples share a treatment cell)")
         report.append("-" * 80)
-        group_cols = ['Response', 'RF_R2_group', 'LR_R2_group', 'GPR_R2_group']
-        report.append(df_mc[group_cols].round(3).to_string(index=False))
+        # Include per-fold SDs if they were computed in the df_mc build step.
+        # Fall back to means-only output if the SD columns are absent, so this
+        # block never breaks on older cached runs.
+        sd_cols = ['RF_R2_group_std', 'LR_R2_group_std', 'GPR_R2_group_std']
+        if all(c in df_mc.columns for c in sd_cols):
+            report.append(
+                "Table: Cross-validated R² (mean ± std) — GroupKFold by treatment combination"
+            )
+            for _, row in df_mc.iterrows():
+                if pd.isna(row.get('RF_R2_group', np.nan)):
+                    continue
+                report.append(
+                    f"  {row['Response']:<15}  "
+                    f"RF: {row['RF_R2_group']:.3f} ± {row['RF_R2_group_std']:.3f}   "
+                    f"LR: {row['LR_R2_group']:.3f} ± {row['LR_R2_group_std']:.3f}   "
+                    f"GPR: {row['GPR_R2_group']:.3f} ± {row['GPR_R2_group_std']:.3f}"
+                )
+        else:
+            group_cols = ['Response', 'RF_R2_group', 'LR_R2_group', 'GPR_R2_group']
+            report.append(df_mc[group_cols].round(3).to_string(index=False))
+            report.append(
+                "  (Per-fold SDs not available; re-run with GroupKFold SD "
+                "computation enabled to populate them.)"
+            )
         
         # Change in performance between the two splitters
         report.append("\n\nΔR² (GroupKFold − KFold):")
@@ -1375,7 +1397,7 @@ def run_analyzer(n_factors_default, default_factor_names, default_responses, app
                         plt.close(fig_box)
                         df_preview.drop(columns=['_group_'], inplace=True)
                     
-                    if st.button("🚀 Run Full Analysis", type="primary", use_container_width=True):
+                    if st.button("🚀 Run Full Analysis", type="primary", width='stretch'):
                         
                         # Convert response columns to numeric
                         for resp in RESPONSE_COLS:
@@ -1658,7 +1680,6 @@ def run_analyzer(n_factors_default, default_factor_names, default_responses, app
                         df_simple = pd.DataFrame(simple_effects_records) if simple_effects_records else pd.DataFrame()
                         
                         # ---- Cross-response FDR ----
-                        # ---- Cross-response FDR ----
                         # For each ANOVA term, correct p-values across responses.
                         anova_fdr_records = []
                         for resp, atbl in full_anova_tables.items():
@@ -1914,6 +1935,10 @@ def run_analyzer(n_factors_default, default_factor_names, default_responses, app
                                     'RF_R2_group':  rf_cv_g.mean()  if rf_cv_g  is not None else np.nan,
                                     'LR_R2_group':  lr_cv_g.mean()  if lr_cv_g  is not None else np.nan,
                                     'GPR_R2_group': gpr_cv_g.mean() if gpr_cv_g is not None else np.nan,
+                                    # GroupKFold per-fold SDs (same ddof as KFold block)
+                                    'RF_R2_group_std':  rf_cv_g.std()  if rf_cv_g  is not None else np.nan,
+                                    'LR_R2_group_std':  lr_cv_g.std()  if lr_cv_g  is not None else np.nan,
+                                    'GPR_R2_group_std': gpr_cv_g.std() if gpr_cv_g is not None else np.nan,
                                     # GroupKFold t-tests (Item 1d)
                                     'RF_vs_LR_group':  test_rf_lr_g,
                                     'RF_vs_GPR_group': test_rf_gpr_g,
@@ -1934,6 +1959,8 @@ def run_analyzer(n_factors_default, default_factor_names, default_responses, app
                                     'RF_vs_LR': 'N/A', 'RF_vs_GPR': 'N/A', 'LR_vs_GPR': 'N/A',
                                     'RF_vs_LR_NB': 'N/A', 'RF_vs_GPR_NB': 'N/A', 'LR_vs_GPR_NB': 'N/A',
                                     'RF_R2_group': np.nan, 'LR_R2_group': np.nan,
+                                    'RF_R2_group_std': np.nan, 'LR_R2_group_std': np.nan,
+                                    'GPR_R2_group_std': np.nan, 
                                     'GPR_R2_group': np.nan,
                                     'RF_vs_LR_group': 'N/A', 'RF_vs_GPR_group': 'N/A', 
                                     'LR_vs_GPR_group': 'N/A',
@@ -2447,27 +2474,53 @@ def run_analyzer(n_factors_default, default_factor_names, default_responses, app
                         buf5p = io.BytesIO(); fig5.savefig(buf5p, format='pdf', bbox_inches='tight'); buf5p.seek(0)
                         figure_buffers_pdf['Fig_5_Standardized_Beta.pdf'] = buf5p
                         
-                        # --- Fig 6: Model Comparison ---
+                        # ---- Fig 6: Model Comparison (two panels: A = KFold, B = GroupKFold) ---
                         f6 = get_fonts('fig6')
                         fig6_w = get_width('fig6')
-                        fig6, ax6 = plt.subplots(figsize=(fig6_w, fig6_w*0.40))
+                        fig6, (ax6a, ax6b) = plt.subplots(
+							2, 1, figsize=(fig6_w, fig6_w * 0.75), sharex=True
+						)
                         x_m = np.arange(n_responses); w_m = 0.25
-                        model_colors = {'RF':'#2196F3', 'LR':'#FF9800', 'GPR':'#4CAF50'}
-                        for i_mn, mn in enumerate(['RF','LR','GPR']):
-                            m_vals = [model_comparison[j][f'{mn}_R2_mean'] for j in range(n_responses)]
-                            s_vals = [model_comparison[j][f'{mn}_R2_std'] for j in range(n_responses)]
-                            ax6.bar(x_m+i_mn*w_m, m_vals, w_m, yerr=s_vals, label=mn,
-                                    color=model_colors[mn], edgecolor='black', linewidth=0.3, capsize=2)
-                        ax6.set_xticks(x_m+w_m); ax6.set_xticklabels(RESPONSE_COLS, rotation=30, ha='right')
-                        ax6.set_ylabel('Cross-Validated R²', fontsize=f6['label'], fontweight='bold')
-                        ax6.legend(fontsize=f6['tick'], framealpha=0.8)
-                        ax6.grid(True, axis='y', alpha=0.3); ax6.set_ylim(0, 1.1)
-                        fig6.suptitle(f'Model Performance Comparison ({cv_folds}-Fold CV R²)', fontsize=f6['title'], fontweight='bold', y=TITLE_GAP)
-                        fig6.tight_layout(rect=[0,0,1,0.95])
+                        model_colors = {'RF': '#2196F3', 'LR': '#FF9800', 'GPR': '#4CAF50'}
+
+						# ---- Panel A: standard KFold ----
+                        for i_mn, mn in enumerate(['RF', 'LR', 'GPR']):
+                             m_vals = [model_comparison[j][f'{mn}_R2_mean'] for j in range(n_responses)]
+                             s_vals = [model_comparison[j][f'{mn}_R2_std'] for j in range(n_responses)]
+                             ax6a.bar(x_m + i_mn * w_m, m_vals, w_m, yerr=s_vals, label=mn,
+                                      color=model_colors[mn], edgecolor='black', linewidth=0.3, capsize=2)
+                        ax6a.axhline(0, color='black', linewidth=0.6)
+                        ax6a.set_ylabel('Cross-Validated R²', fontsize=f6['label'], fontweight='bold')
+                        ax6a.legend(fontsize=f6['tick'], framealpha=0.8, loc='lower left')
+                        ax6a.grid(True, axis='y', alpha=0.3)
+                        ax6a.set_title('A  Standard KFold (upper bound; replicate leakage possible)',
+									 fontsize=f6['label'], loc='left')
+
+						# ---- Panel B: GroupKFold (primary) ----
+                        for i_mn, mn in enumerate(['RF', 'LR', 'GPR']):
+                             m_vals = [model_comparison[j][f'{mn}_R2_group'] for j in range(n_responses)]
+                             s_vals = [model_comparison[j][f'{mn}_R2_group_std'] for j in range(n_responses)]
+                             ax6b.bar(x_m + i_mn * w_m, m_vals, w_m, yerr=s_vals, label=mn,
+									 color=model_colors[mn], edgecolor='black', linewidth=0.3, capsize=2)
+                        ax6b.axhline(0, color='black', linewidth=0.6)
+                        ax6b.set_ylabel('Cross-Validated R²', fontsize=f6['label'], fontweight='bold')
+                        ax6b.grid(True, axis='y', alpha=0.3)
+                        ax6b.set_title('B  GroupKFold by treatment combination (primary evaluation)',
+									 fontsize=f6['label'], loc='left')
+
+                        # ---- Shared x-axis labels ----
+                        ax6b.set_xticks(x_m + w_m)
+                        ax6b.set_xticklabels(RESPONSE_COLS, rotation=30, ha='right')
+
+                        fig6.suptitle(f'Model Performance Comparison ({cv_folds}-Fold CV R²)',
+                                      fontsize=f6['title'], fontweight='bold', y=TITLE_GAP)
+                        fig6.tight_layout(rect=[0, 0, 1, 0.95])
+
                         buf6 = io.BytesIO(); fig6.savefig(buf6, format='png', dpi=DPI, bbox_inches='tight'); buf6.seek(0)
                         figure_buffers_png['Fig_6_Model_Comparison.png'] = buf6
                         buf6p = io.BytesIO(); fig6.savefig(buf6p, format='pdf', bbox_inches='tight'); buf6p.seek(0)
                         figure_buffers_pdf['Fig_6_Model_Comparison.pdf'] = buf6p
+                        plt.close(fig6)
                         
                         # --- Fig S1: Permutation ---
                         if n_factors>=2:
@@ -2491,6 +2544,54 @@ def run_analyzer(n_factors_default, default_factor_names, default_responses, app
                             figure_buffers_png['Fig_S1_Permutation_Importance.png'] = bufS1
                             bufS1p = io.BytesIO(); figS1.savefig(bufS1p, format='pdf', bbox_inches='tight'); bufS1p.seek(0)
                             figure_buffers_pdf['Fig_S1_Permutation_Importance.pdf'] = bufS1p
+                            plt.close(figS1)
+                        # --- Fig S2: Model comparison, Dataset 2 (Vicia faba) ---
+                        if n_responses == 14 and n_factors == 3:
+                            fS2 = get_fonts('figS2')
+                            figS2_w = get_width('figS2')
+                            figS2, (axS2a, axS2b) = plt.subplots(
+                                2, 1, figsize=(figS2_w, figS2_w * 0.90), sharex=True
+                            )
+                            x_s2 = np.arange(n_responses); w_s2 = 0.25
+                            model_colors = {'RF': '#2196F3', 'LR': '#FF9800', 'GPR': '#4CAF50'}
+
+                            # Panel A: standard KFold
+                            for i_mn, mn in enumerate(['RF', 'LR', 'GPR']):
+                                m_vals = [model_comparison[j][f'{mn}_R2_mean'] for j in range(n_responses)]
+                                s_vals = [model_comparison[j][f'{mn}_R2_std'] for j in range(n_responses)]
+                                axS2a.bar(x_s2 + i_mn * w_s2, m_vals, w_s2, yerr=s_vals, label=mn,
+                                          color=model_colors[mn], edgecolor='black', linewidth=0.3, capsize=2)
+                            axS2a.axhline(0, color='black', linewidth=0.6)
+                            axS2a.set_ylabel('Cross-Validated R²', fontsize=fS2['label'], fontweight='bold')
+                            axS2a.legend(fontsize=fS2['tick'], framealpha=0.8, loc='lower left')
+                            axS2a.grid(True, axis='y', alpha=0.3)
+                            axS2a.set_title('A  Standard KFold (upper bound; replicate leakage possible)',
+                                            fontsize=fS2['label'], loc='left')
+
+                            # Panel B: GroupKFold (primary)
+                            for i_mn, mn in enumerate(['RF', 'LR', 'GPR']):
+                                m_vals = [model_comparison[j][f'{mn}_R2_group'] for j in range(n_responses)]
+                                s_vals = [model_comparison[j][f'{mn}_R2_group_std'] for j in range(n_responses)]
+                                axS2b.bar(x_s2 + i_mn * w_s2, m_vals, w_s2, yerr=s_vals, label=mn,
+                                          color=model_colors[mn], edgecolor='black', linewidth=0.3, capsize=2)
+                            axS2b.axhline(0, color='black', linewidth=0.6)
+                            axS2b.set_ylabel('Cross-Validated R²', fontsize=fS2['label'], fontweight='bold')
+                            axS2b.grid(True, axis='y', alpha=0.3)
+                            axS2b.set_title('B  GroupKFold by treatment combination (primary evaluation)',
+                                            fontsize=fS2['label'], loc='left')
+
+                            axS2b.set_xticks(x_s2 + w_s2)
+                            axS2b.set_xticklabels(RESPONSE_COLS, rotation=30, ha='right')
+
+                            figS2.suptitle(f'Model Performance Comparison — Dataset 2 ({cv_folds}-Fold CV R²)',
+                                           fontsize=fS2['title'], fontweight='bold', y=TITLE_GAP)
+                            figS2.tight_layout(rect=[0, 0, 1, 0.95])
+
+                            bufS2 = io.BytesIO(); figS2.savefig(bufS2, format='png', dpi=DPI, bbox_inches='tight'); bufS2.seek(0)
+                            figure_buffers_png['Fig_S2_Model_Comparison_Dataset2.png'] = bufS2
+                            bufS2p = io.BytesIO(); figS2.savefig(bufS2p, format='pdf', bbox_inches='tight'); bufS2p.seek(0)
+                            figure_buffers_pdf['Fig_S2_Model_Comparison_Dataset2.pdf'] = bufS2p
+                            plt.close(figS2)
                         
                         # --- Fig 7: PCA Biplot ---
                         if n_responses >= 2:
@@ -2557,7 +2658,7 @@ def run_analyzer(n_factors_default, default_factor_names, default_responses, app
                         
                         with tab0:
                             st.subheader("Statistical Assumption Checks")
-                            st.dataframe(df_prelim, use_container_width=True)
+                            st.dataframe(df_prelim, width='stretch')
                             non_normal = [r['Response'] for _,r in df_prelim.iterrows() if 'Non-normal' in str(r['Residuals'])]
                             unequal_var = [r['Response'] for _,r in df_prelim.iterrows() if r['Variances']=='Unequal']
                             if non_normal: st.warning(f"⚠️ Non-normal distribution: {', '.join(non_normal)}")
@@ -2570,31 +2671,31 @@ def run_analyzer(n_factors_default, default_factor_names, default_responses, app
                                 if outlier_results[resp]['n_outliers']>0:
                                     any_outliers = True
                                     with st.expander(f"⚠️ {resp}: {outlier_results[resp]['n_outliers']} outlier(s)"):
-                                        st.dataframe(pd.DataFrame(outlier_results[resp]['details']), use_container_width=True)
+                                        st.dataframe(pd.DataFrame(outlier_results[resp]['details']), width='stretch')
                             if not any_outliers: st.success("✅ No outliers detected.")
                             st.markdown("---")
                             st.markdown("#### Pearson Correlations")
-                            st.dataframe(df_pearson, use_container_width=True)
+                            st.dataframe(df_pearson, width='stretch')
                         
                         with tab1:
                             if len(sig_int)>0:
                                 st.subheader("Significant Interactions")
-                                st.dataframe(sig_int[['Response','Factor_1','Factor_2','F_int','p_int','Sig.']].round(4), use_container_width=True)
+                                st.dataframe(sig_int[['Response','Factor_1','Factor_2','F_int','p_int','Sig.']].round(4), width='stretch')
                             else: st.info("No significant interactions found.")
                             st.subheader("Full ANOVA Tables")
                             for resp in RESPONSE_COLS:
                                 if resp in full_anova_tables:
                                     with st.expander(f"ANOVA: {resp}"):
-                                        st.dataframe(full_anova_tables[resp].round(4), use_container_width=True)
+                                        st.dataframe(full_anova_tables[resp].round(4), width='stretch')
                             st.markdown("---")
                             st.subheader("ART ANOVA (aligned rank transform)")
                             if len(df_art) > 0:
-                                st.dataframe(df_art.round(4), use_container_width=True)
+                                st.dataframe(df_art.round(4), width='stretch')
                             else:
                                 st.info("ART ANOVA not available.")
                             st.markdown("---")
                             st.subheader("Kruskal-Wallis Validation")
-                            if len(df_kw)>0: st.dataframe(df_kw, use_container_width=True)
+                            if len(df_kw)>0: st.dataframe(df_kw, width='stretch')
                             else: st.info("Not available.")
                         
                         with tab2:
@@ -2612,26 +2713,26 @@ def run_analyzer(n_factors_default, default_factor_names, default_responses, app
                                             rows = [{'Treatment':t, 'Mean':f"{i['mean']:.4f}",
                                                     'SD':f"{i['sd']:.4f}", 'Group':i['letter']}
                                                    for t,i in posthoc_dict[resp]['groups'].items()]
-                                            st.dataframe(pd.DataFrame(rows), use_container_width=True)
+                                            st.dataframe(pd.DataFrame(rows), width='stretch')
                                             
                                             # Show the pairwise matrix ONLY if the Python fallback was used
                                             if 'sig_matrix' in posthoc_dict[resp]:
                                                 st.markdown("**Pairwise Significance Matrix**")
-                                                st.dataframe(posthoc_dict[resp]['sig_matrix'], use_container_width=True)
+                                                st.dataframe(posthoc_dict[resp]['sig_matrix'], width='stretch')
                             else: st.info("Post-hoc comparisons not available.")
                         
                         with tab3:
                             st.subheader("SHAP Feature Importance (%)")
                             shap_pct_df = pd.DataFrame(shap_imp/(shap_imp.sum(axis=1,keepdims=True)+1e-10)*100,
                                                        columns=FACTOR_COLS, index=RESPONSE_COLS).round(1)
-                            st.dataframe(shap_pct_df, use_container_width=True)
+                            st.dataframe(shap_pct_df, width='stretch')
                             st.subheader(f"Model Comparison ({cv_folds}-Fold CV R²)")
 
                             # Display performance metrics
                             perf_cols = ['Response', 'RF_R2_mean', 'RF_R2_std', 'LR_R2_mean', 'LR_R2_std', 
                                         'GPR_R2_mean', 'GPR_R2_std',
                                         'RF_R2_group', 'LR_R2_group', 'GPR_R2_group']
-                            st.dataframe(df_mc[perf_cols].round(3), use_container_width=True)
+                            st.dataframe(df_mc[perf_cols].round(3), width='stretch')
                             
                             # Display pairwise statistical tests
                             st.markdown("**Pairwise Model Comparisons (Paired t-test on CV folds)**")
@@ -2639,15 +2740,15 @@ def run_analyzer(n_factors_default, default_factor_names, default_responses, app
                                          'RF_vs_LR_NB', 'RF_vs_GPR_NB', 'LR_vs_GPR_NB',
                                          'RF_vs_LR_group', 'RF_vs_GPR_group', 'LR_vs_GPR_group',
                                          'RF_vs_LR_group_NB', 'RF_vs_GPR_group_NB', 'LR_vs_GPR_group_NB']
-                            st.dataframe(df_mc[test_cols], use_container_width=True)
+                            st.dataframe(df_mc[test_cols], width='stretch')
                             st.caption("* p < 0.05, ** p < 0.01, *** p < 0.001, ns = not significant")
                             st.subheader("Standardized Regression Coefficients (β)")
                             beta_display = pd.DataFrame(beta, index=FACTOR_COLS, columns=RESPONSE_COLS).round(4)
-                            st.dataframe(beta_display, use_container_width=True)
+                            st.dataframe(beta_display, width='stretch')
                             st.markdown("---")
                             st.subheader("PCA")
-                            st.dataframe(df_pca_summary, use_container_width=True)
-                            st.dataframe(df_pca_loadings, use_container_width=True)
+                            st.dataframe(df_pca_summary, width='stretch')
+                            st.dataframe(df_pca_loadings, width='stretch')
                         
                         with tab4:
                             st.subheader("📊 All Figures")
@@ -2664,7 +2765,7 @@ def run_analyzer(n_factors_default, default_factor_names, default_responses, app
                             for fig_title, fig_key in [f for f in fig_display_list if f is not None]:
                                 if fig_key in figure_buffers_png:
                                     with st.expander(fig_title, expanded=False):
-                                        st.image(figure_buffers_png[fig_key], use_container_width=True)
+                                        st.image(figure_buffers_png[fig_key], width='stretch')
                                 elif fig_key=='Fig_3_GPR_Contours.png':
                                     with st.expander(fig_title): st.info("No significant interactions.")
                                 elif fig_key == 'Fig_S1_Permutation_Importance.png':
@@ -2718,11 +2819,11 @@ def run_analyzer(n_factors_default, default_factor_names, default_responses, app
                                     fb.seek(0); zf.writestr(f'Figures/PDF/{fn}', fb.read())
                             zip_buffer.seek(0)
                             st.download_button("📥 Download Complete Results (ZIP)", data=zip_buffer,
-                                             file_name="analysis_results.zip", mime="application/zip", use_container_width=True)
+                                             file_name="analysis_results.zip", mime="application/zip", width='stretch')
                             
                             st.markdown("---")
                             st.download_button("📄 Download Text Report (TXT)", data=text_report,
-                                             file_name="analysis_report.txt", mime="text/plain", use_container_width=True)
+                                             file_name="analysis_report.txt", mime="text/plain", width='stretch')
                             
                             st.markdown("---")
                             col_dl1, col_dl2 = st.columns(2)
@@ -2733,7 +2834,7 @@ def run_analyzer(n_factors_default, default_factor_names, default_responses, app
                                         fb.seek(0); zf.writestr(fn, fb.read())
                                 png_zip.seek(0)
                                 st.download_button("📥 All PNG Figures (600 DPI)", data=png_zip,
-                                                 file_name="figures_png.zip", mime="application/zip", use_container_width=True)
+                                                 file_name="figures_png.zip", mime="application/zip", width='stretch')
                             with col_dl2:
                                 pdf_zip = io.BytesIO()
                                 with zipfile.ZipFile(pdf_zip, 'w', zipfile.ZIP_DEFLATED) as zf:
@@ -2741,7 +2842,7 @@ def run_analyzer(n_factors_default, default_factor_names, default_responses, app
                                         fb.seek(0); zf.writestr(fn, fb.read())
                                 pdf_zip.seek(0)
                                 st.download_button("📥 All PDF Figures (Vector)", data=pdf_zip,
-                                                 file_name="figures_pdf.zip", mime="application/zip", use_container_width=True)
+                                                 file_name="figures_pdf.zip", mime="application/zip", width='stretch')
                         
                         progress_bar.progress(100, text="Analysis complete!")
                         st.success("✅ Analysis complete! All results and figures are ready.")
