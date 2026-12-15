@@ -270,7 +270,7 @@ for k, v in test_result['cv_r2'].items():
 import time
 from tqdm.notebook import tqdm
 
-def run_scenario(n_total, n_iter, verbose=True):
+def run_scenario(n_total, n_iter, verbose=False):
     """Run n_iter simulations at sample size n_total; return aggregated metrics."""
     anova_p_records = []
     shap_records = []
@@ -302,7 +302,7 @@ def run_scenario(n_total, n_iter, verbose=True):
 
 # Smoke test with 20 iterations at n=32 only
 t0 = time.time()
-smoke = run_scenario(n_total=32, n_iter=20, verbose=True)
+smoke = run_scenario(n_total=32, n_iter=20, verbose=False)
 elapsed = time.time() - t0
 
 print(f"\nCompleted 20 iterations in {elapsed:.1f} seconds")
