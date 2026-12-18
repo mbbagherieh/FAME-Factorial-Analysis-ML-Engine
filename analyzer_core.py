@@ -33,7 +33,8 @@ import zipfile
 import subprocess
 import tempfile
 import os
-
+import pyartool
+print([x for x in dir(pyartool) if not x.startswith('_')])
 # ─────────────────────────────────────────────────────────────
 # Shared helper: correlation-style standardization with ddof=1
 # Used by PCA, beta coefficients, and any user-facing
@@ -383,93 +384,52 @@ def simple_effects(df, response, factor_fixed, factor_contrast):
 
 def art_anova(df, response, factors, is_cat_col=True):
     """
-    Aligned Rank Transform (ART) ANOVA.
-    
-    For each effect (main + interactions), align the response by removing
-    the effect, rank the aligned residuals, and run parametric ANOVA on
-    the ranks.
-    
+    Aligned Rank Transform (ART) ANOVA via pyartool (Python port of R ARTool).
+
     Parameters
     ----------
     df : DataFrame     Must contain `response` and factor columns.
     response : str     Name of the response column.
     factors : list     List of factor column names (categorical, _cat suffix).
     is_cat_col : bool  If True, factor names refer to _cat columns.
-    
+
     Returns
     -------
     dict: {term_name: {'F': float, 'p': float}}
     """
-    from itertools import combinations
-    from scipy.stats import rankdata
-    
+    from pyartool import art, anova_art
+
     sub = df[[response] + factors].dropna(subset=[response]).copy()
-    
-    # Build all terms: main + two-way interactions
-    terms = list(factors)
-    for f1, f2 in combinations(factors, 2):
-        terms.append(f'{f1}:{f2}')
-    
-    results = {}
-    
-    for term in terms:
-        try:
-            # Build formula WITHOUT this term
-            other_terms = [t for t in terms if t != term]
-            if other_terms:
-                formula_reduced = f'Q("{response}") ~ ' + ' + '.join(
-                    [f'C({t})' if ':' not in t else f'C({t.split(":")[0]}):C({t.split(":")[1]})'
-                     for t in other_terms])
-                model_reduced = ols(formula_reduced, data=sub).fit()
-                # Aligned response = original - effect_not_in_reduced_model
-                # (i.e., only this term remains in the alignment)
-                aligned = model_reduced.resid.values
-            else:
-                aligned = sub[response].values
-            
-            # Rank the aligned values
-            ranks = rankdata(aligned)
-            sub['_art_rank'] = ranks
-            
-            # Fit the term on the ranks
-            if ':' in term:
-                f1, f2 = term.split(':')
-                formula_full = f'Q("_art_rank") ~ C({f1}) + C({f2}) + C({f1}):C({f2})'
-            else:
-                other_mains = [f for f in factors if f != term]
-                if other_mains:
-                    formula_full = f'Q("_art_rank") ~ ' + ' + '.join(
-                        [f'C({f})' for f in [term] + other_mains])
-                else:
-                    formula_full = f'Q("_art_rank") ~ C({term})'
-            
-            model_full = ols(formula_full, data=sub).fit()
-            aov = sm.stats.anova_lm(model_full, typ=2)
-            
-            # Extract the F-statistic and p-value for this term
-            target_key = None
-            for idx in aov.index:
-                if idx == 'Residual':
-                    continue
-                if term in idx or all(f in idx for f in term.split(':')):
-                    target_key = idx
-                    break
-            
-            if target_key is not None:
-                results[term] = {
-                    'F': float(aov.loc[target_key, 'F']),
-                    'p': float(aov.loc[target_key, 'PR(>F)']),
+
+    # pyartool requires categorical factors as strings
+    for f in factors:
+        sub[f] = sub[f].astype(str)
+
+    # Plain R-style formula: Y ~ A * B * C ... (no Q(), no quotes)
+    rhs = " * ".join(factors)
+    formula_str = f"{response} ~ {rhs}"
+
+    try:
+        m = art(formula_str, data=sub)
+        result = anova_art(m)   # DataFrame: Term, Df, Df.res, F, Pr(>F)
+
+        out = {}
+        for _, row in result.iterrows():
+            term = str(row["Term"]).strip()
+            if term and term.lower() != "residual":
+                out[term] = {
+                    "F": float(row["F"]),
+                    "p": float(row["Pr(>F)"]),
                 }
-            else:
-                results[term] = {'F': np.nan, 'p': np.nan}
-        except Exception:
-            results[term] = {'F': np.nan, 'p': np.nan}
-        
-        # Clean up
-        if '_art_rank' in sub.columns:
-            sub.drop(columns=['_art_rank'], inplace=True)
-    
-    return results
+        return out
+    except Exception as e:
+        # Surface the real error instead of silently returning NaNs
+        print(f"[art_anova] {response}: {type(e).__name__}: {e}")
+        terms = list(factors)
+        for r in range(2, len(factors) + 1):
+            for combo in combinations(factors, r):
+                terms.append(":".join(combo))
+        return {t: {"F": np.nan, "p": np.nan} for t in terms}
 
 def standardize_ddof1(A):
     """Column-wise Z-score with sample SD (ddof=1)."""
@@ -1746,12 +1706,9 @@ def run_analyzer(n_factors_default, default_factor_names, default_responses, app
                                 art_res = art_anova(df, resp, art_cat_cols)
                                 # For each main effect + interaction, add a row
                                 for term, stats_ in art_res.items():
-                                    # Extract factor names from term for display
-                                    if ':' in term:
-                                        f1, f2 = term.split(':')
-                                        factor_display = f"{f1.replace('_cat','')} × {f2.replace('_cat','')}"
-                                    else:
-                                        factor_display = term.replace('_cat','')
+                                    # Build a display label that handles 2-way and 3-way terms
+                                    parts = [p.replace('_cat', '') for p in term.split(':')]
+                                    factor_display = ' × '.join(parts)
                                     art_rows.append({
                                         'Response': resp,
                                         'Effect': factor_display,
@@ -2423,18 +2380,20 @@ def run_analyzer(n_factors_default, default_factor_names, default_responses, app
                             buf3p = io.BytesIO(); fig3.savefig(buf3p, format='pdf', bbox_inches='tight'); buf3p.seek(0)
                             figure_buffers_pdf['Fig_3_GPR_Contours.pdf'] = buf3p
                         
-                        # --- Fig 4: MORF Residuals ---
+                        # --- Fig 4: MORF Residuals (out-of-fold) ---
                         if n_responses >= 2:
                             f4 = get_fonts('fig4')
                             fig4_w = get_width('fig4')
                             matrix_size = fig4_w*(1.0 if fig4_w==SINGLE_COL else 0.65)
                             fig4, ax4 = plt.subplots(figsize=(matrix_size, matrix_size*1.05))
-                            im4 = ax4.imshow(resid_corr, cmap='RdBu_r', vmin=-1, vmax=1, aspect='auto')
+                            resid_matrix = resid_corr_oof if resid_corr_oof is not None else resid_corr
+                            resid_label = 'out-of-fold' if resid_corr_oof is not None else 'in-sample'
+                            im4 = ax4.imshow(resid_matrix, cmap='RdBu_r', vmin=-1, vmax=1, aspect='auto')
                             for i in range(n_responses):
                                 for j in range(n_responses):
                                     if i!=j:
-                                        tc = 'white' if abs(resid_corr[i,j])>0.5 else 'black'
-                                        ax4.text(j, i, f'{resid_corr[i,j]:.2f}', ha='center', va='center',
+                                        tc = 'white' if abs(resid_matrix[i,j])>0.5 else 'black'
+                                        ax4.text(j, i, f'{resid_matrix[i,j]:.2f}', ha='center', va='center',
                                                 fontsize=f4['matrix'], color=tc, fontweight='bold')
                                     else:
                                         ax4.text(j, i, '1.00', ha='center', va='center', fontsize=f4['matrix'], color='gray')
@@ -2444,7 +2403,7 @@ def run_analyzer(n_factors_default, default_factor_names, default_responses, app
                             ax4.set_yticklabels(short_names, fontsize=6)
                             cbar = plt.colorbar(im4, ax=ax4, shrink=0.85)
                             cbar.set_label('Pearson r', fontsize=6); cbar.ax.tick_params(labelsize=f4['matrix'])
-                            fig4.suptitle('MORF Residual Correlation Matrix', fontsize=f4['title'], fontweight='bold', y=TITLE_GAP)
+                            fig4.suptitle(f'MORF Residual Correlation Matrix ({resid_label})', fontsize=f4['title'], fontweight='bold', y=TITLE_GAP)
                             fig4.tight_layout(rect=[0,0,1,0.94])
                             buf4 = io.BytesIO(); fig4.savefig(buf4, format='png', dpi=DPI, bbox_inches='tight'); buf4.seek(0)
                             figure_buffers_png['Fig_4_MORF_Correlations.png'] = buf4
